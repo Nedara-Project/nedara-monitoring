@@ -1044,10 +1044,32 @@ def evaluate_alerts(environment, data):
                 continue
 
             thresholds = get_thresholds(environment, server_key)
+            top_cpu_detail = ''
+            proc_payload = stats.get(f'{server_key}_processes')
+            if isinstance(proc_payload, dict) and proc_payload.get('processes'):
+                top_procs = sorted(
+                    proc_payload['processes'],
+                    key=lambda p: _to_float(p.get('cpu'), 0.0) or 0.0,
+                    reverse=True,
+                )[:3]
+                if top_procs:
+                    def _short_proc_cmd(cmd):
+                        cmd = str(cmd or '?').strip()
+                        if '/.virtualenvs/' in cmd:
+                            venv = cmd.split('/.virtualenvs/', 1)[1].split('/')[0]
+                            exe = os.path.basename(cmd)
+                            return f"{venv}({exe})"
+                        return os.path.basename(cmd) or cmd
+                    top_cpu_detail = "Top CPU: " + ", ".join(
+                        f"{_short_proc_cmd(p.get('command'))} ({(_to_float(p.get('cpu'), 0.0) or 0.0):.1f}%)"
+                        for p in top_procs
+                    )
+
             candidates = [
                 _threshold_alert(
                     f'cpu:{server_key}', 'cpu', 'server', name, server_key, 'CPU usage',
                     server.get('cpu_usage'), thresholds, 'cpu_warning', 'cpu_critical',
+                    detail=top_cpu_detail,
                 ),
                 _threshold_alert(
                     f'ram:{server_key}', 'ram', 'server', name, server_key, 'RAM usage',
@@ -1069,7 +1091,8 @@ def evaluate_alerts(environment, data):
                     f'load:{server_key}', 'load', 'server', name, server_key,
                     'Load average per core', load_avg / cores, thresholds,
                     'load_warning', 'load_critical', unit='x',
-                    detail=f"load average (1m) {load_avg:.2f} on {int(cores)} core(s)",
+                    detail=(f"load average (1m) {load_avg:.2f} on {int(cores)} core(s)"
+                            + (f" | {top_cpu_detail}" if top_cpu_detail else "")),
                 ))
 
             for sensor in server.get('temperatures') or []:
