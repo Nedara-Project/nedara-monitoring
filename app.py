@@ -1647,7 +1647,17 @@ def get_server_stats(server_config, environment='default'):
             timeout=5,
         )
 
-        stdin, stdout, stderr = ssh.exec_command("top -bn1 | grep 'Cpu(s)' | sed 's/.*, *\\([0-9.]*\\)%* id.*/\\1/' | awk '{print 100 - $1}'")
+        cpu_cmd = (
+            "sh -c 'read _ u1 n1 s1 i1 w1 q1 sq1 st1 _ < /proc/stat; "
+            "sleep 0.5; "
+            "read _ u2 n2 s2 i2 w2 q2 sq2 st2 _ < /proc/stat; "
+            "awk -v a1=$((u1+n1+s1+q1+sq1+st1)) "
+            "-v t1=$((u1+n1+s1+i1+w1+q1+sq1+st1)) "
+            "-v a2=$((u2+n2+s2+q2+sq2+st2)) "
+            "-v t2=$((u2+n2+s2+i2+w2+q2+sq2+st2)) "
+            "\"BEGIN{dt=t2-t1; printf \\\"%.1f\\n\\\", (dt>0 ? 100*(a2-a1)/dt : 0)}\"'"
+        )
+        stdin, stdout, stderr = ssh.exec_command(cpu_cmd)
         cpu_usage = stdout.read().decode().strip()
 
         stdin, stdout, stderr = ssh.exec_command("free -m | grep Mem | awk '{print $2, $3, $7}'")
@@ -1810,10 +1820,14 @@ def get_processes_stats(server_config):
             timeout=5,
         )
 
-        cmd = "ps aux --sort=-%cpu | head -n 20 | awk '{print $1,$2,$3,$4,$11}'"
+        cmd = (
+            "LC_ALL=C top -bn2 -d 0.5 -w 512 -c -o %CPU | "
+            "awk '/^top -/{blk++} "
+            "blk==2 && seen && NF>=12 && $12 !~ /(^|\\/)top$/ {print $2, $1, $9, $10, $12} "
+            "blk==2 && $1==\"PID\" {seen=1}' | head -n 20"
+        )
         stdin, stdout, stderr = ssh.exec_command(cmd)
         processes = stdout.read().decode().strip().split('\n')
-        processes = processes[1:] if len(processes) > 1 else []
 
         ssh.close()
 
@@ -1822,11 +1836,16 @@ def get_processes_stats(server_config):
             if proc.strip():
                 parts = proc.split()
                 if len(parts) >= 5:
+                    try:
+                        cpu_val = float(parts[2])
+                        ram_val = float(parts[3])
+                    except ValueError:
+                        continue
                     processes_list.append({
                         'user': parts[0],
                         'pid': parts[1],
-                        'cpu': float(parts[2]),
-                        'ram': float(parts[3]),
+                        'cpu': cpu_val,
+                        'ram': ram_val,
                         'command': ' '.join(parts[4:])
                     })
 
